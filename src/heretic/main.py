@@ -788,21 +788,21 @@ def run():
             if not completed_trials:
                 raise KeyboardInterrupt
 
-            # Best trials isn't sorted, so sort by all the scores in non-decreasing order.
-            sorted_trials = sorted(
-                study.best_trials,
-                key=lambda trial: tuple(
-                    next(
-                        (
-                            score["score"]["value"]
-                            for score in trial.user_attrs["scores"]
-                            if score["name"] == name
-                        ),
-                        None,
-                    )
-                    for name in objective_names
-                ),
-            )
+            def sort_trials(trials: list[FrozenTrial]) -> list[FrozenTrial]:
+                return sorted(
+                    trials,
+                    key=lambda trial: tuple(
+                        next(
+                            (
+                                score["score"]["value"]
+                                for score in trial.user_attrs["scores"]
+                                if score["name"] == name
+                            ),
+                            None,
+                        )
+                        for name in objective_names
+                    ),
+                )
 
             def format_trial_title(trial: FrozenTrial) -> str:
                 prefix = f"[Trial {trial.user_attrs['index']:>3}]"
@@ -817,32 +817,58 @@ def run():
 
                 return f"{prefix} " + ", ".join(score_parts)
 
-            choices = [
-                Choice(title=format_trial_title(trial), value=trial)
-                for trial in sorted_trials
-            ]
+            showing_all_trials = False
 
-            choices.append(
-                Choice(
-                    title="Run additional trials",
-                    value="continue",
-                )
-            )
+            def build_choices(show_all: bool) -> tuple[list[Choice], list[FrozenTrial]]:
+                if show_all:
+                    trials = sort_trials(completed_trials)
+                else:
+                    trials = sort_trials(study.best_trials)
 
-            if settings.enable_shell:
-                choices.append(
+                trial_choices: list[Choice] = [
+                    Choice(title=format_trial_title(t), value=t) for t in trials
+                ]
+
+                if show_all:
+                    trial_choices.append(
+                        Choice(
+                            title="Show Pareto optimal only",
+                            value="toggle_view",
+                        )
+                    )
+                else:
+                    trial_choices.append(
+                        Choice(
+                            title=f"Show all trials ({len(completed_trials)})",
+                            value="toggle_view",
+                        )
+                    )
+
+                trial_choices.append(
                     Choice(
-                        title="Open in-context Python shell",
-                        value="shell",
+                        title="Run additional trials",
+                        value="continue",
                     )
                 )
 
-            choices.append(
-                Choice(
-                    title="Exit program",
-                    value="",
+                if settings.enable_shell:
+                    trial_choices.append(
+                        Choice(
+                            title="Open in-context Python shell",
+                            value="shell",
+                        )
+                    )
+
+                trial_choices.append(
+                    Choice(
+                        title="Exit program",
+                        value="",
+                    )
                 )
-            )
+
+                return trial_choices, trials
+
+            choices, sorted_trials = build_choices(show_all=False)
 
             print()
             print("[bold green]Optimization finished![/]")
@@ -889,6 +915,11 @@ def run():
 
                 if trial is None or trial == "":
                     return
+
+                if trial == "toggle_view":
+                    showing_all_trials = not showing_all_trials
+                    choices, sorted_trials = build_choices(show_all=showing_all_trials)
+                    continue
 
                 if trial == "continue":
                     while True:
