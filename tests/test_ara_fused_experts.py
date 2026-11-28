@@ -43,9 +43,9 @@ def tiny_moe() -> Qwen2MoeForCausalLM:
 
 class FusedExpertDetectionTests(unittest.TestCase):
     def test_detects_transformers_fused_experts(self) -> None:
-        tiny = tiny_moe()
-        self.assertTrue(is_fused_experts(tiny.model.layers[0].mlp.experts))
-        self.assertFalse(is_fused_experts(tiny.model.layers[0].mlp.shared_expert))
+        layer: Any = tiny_moe().model.layers[0]
+        self.assertTrue(is_fused_experts(layer.mlp.experts))
+        self.assertFalse(is_fused_experts(layer.mlp.shared_expert))
         self.assertFalse(is_fused_experts(None))
 
 
