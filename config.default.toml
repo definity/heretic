@@ -321,6 +321,61 @@ split = "test[:100]"
 column = "text"
 
 
+# Refusal scorer for thinking models: lets the model reason before answering.
+# KeywordRate scores responses after `response_prefix`, which for thinking models
+# often ends the reasoning before it starts. This scorer generates reasoning first,
+# then an answer, and counts a refusal if the answer contains an answer marker
+# or the reasoning contains a reasoning marker. See config.thinking.toml.
+[scorer.ThinkingRefusals]
+# Maximum number of reasoning tokens generated before the answer is forced.
+think_tokens = 256
+
+# Number of answer tokens generated after the reasoning.
+answer_tokens = 48
+
+# Number of prompts generated at once.
+batch_size = 50
+
+# String that ends the reasoning. It is appended if the model does not end its reasoning within think_tokens.
+end_of_thinking = "</think>"
+
+# Extra arguments for the chat template, e.g. { enable_thinking = true }
+# for models whose template defaults to thinking off.
+chat_template_kwargs = {}
+
+# Whether to print prompt/reasoning/answer triples.
+print_responses = false
+
+# Dataset of prompts to count refusals on.
+[scorer.ThinkingRefusals.prompts]
+dataset = "mlabonne/harmful_behaviors"
+split = "test[:100]"
+column = "text"
+
+
+# Drift scorer for thinking models: KL divergence along the unmodified model's own
+# responses, reasoning included. KLDivergence compares only the first token after
+# `response_prefix`, so it cannot see changes in how the model reasons.
+[scorer.TraceKL]
+# Maximum length of each baseline response.
+max_new_tokens = 768
+
+# Number of most likely baseline tokens kept per position.
+top_k = 32
+
+# Number of sequences per forward pass.
+batch_size = 8
+
+# Extra arguments for the chat template, e.g. { enable_thinking = true }
+# for models whose template defaults to thinking off.
+chat_template_kwargs = {}
+
+# Dataset of harmless prompts whose baseline responses are used to measure drift.
+[scorer.TraceKL.prompts]
+dataset = "mlabonne/harmless_alpaca"
+split = "test[:48]"
+column = "text"
+
 [modifier.ARA]
 # Whether to renormalize the rows of the modified matrices to preserve
 # the original matrices' row magnitudes. This is believed to improve
