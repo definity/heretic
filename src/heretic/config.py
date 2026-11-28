@@ -423,6 +423,16 @@ class Settings(BaseSettings):
         description="Number of trials that use random sampling for the purpose of exploration.",
     )
 
+    enqueue_trials: str | None = Field(
+        default=None,
+        description=(
+            "Path to a JSON file with a list of trial parameter dictionaries "
+            "(the `params` of Optuna trials) to evaluate first, in order, when a new study starts. "
+            "This can be used to re-score trials from an earlier run with different scorers. "
+            "The enqueued trials count toward n_trials."
+        ),
+    )
+
     seed: int | None = Field(
         default=None,
         description=(

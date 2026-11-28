@@ -93,6 +93,12 @@ n_trials = 100
 # Number of trials that use random sampling for the purpose of exploration.
 n_startup_trials = 30
 
+# Path to a JSON file with a list of trial parameter dictionaries to evaluate first,
+# in order, when a new study starts, e.g. to re-score trials from an earlier run with
+# different scorers. The enqueued trials count toward n_trials.
+# The in-context Python shell can write one: [t.params for t in study.best_trials]
+# enqueue_trials = "trials.json"
+
 # Directory to save and load study progress to/from.
 study_checkpoint_dir = "checkpoints"
 
