@@ -862,8 +862,12 @@ class Model:
 
         for layer_index in range(len(self.get_layers())):
             mlp = getattr(self.get_layers()[layer_index], "mlp", None)
-            shared_expert = getattr(mlp, "shared_expert", None)
-            shared_down_proj = getattr(shared_expert, "down_proj", None)
+            # Shared experts are named "shared_expert" in some MoE models
+            # (e.g. Qwen2 MoE, Laguna) and "shared_experts" in others (e.g. DeepSeek).
+            shared_down_projs = [
+                getattr(getattr(mlp, name, None), "down_proj", None)
+                for name in ("shared_expert", "shared_experts")
+            ]
             for component, modules in self.get_layer_modules(layer_index).items():
                 for module_index, module in enumerate(modules):
                     hook_handles.append(
@@ -872,7 +876,11 @@ class Model:
                                 layer_index,
                                 component,
                                 module_index,
-                                module is shared_down_proj,
+                                any(
+                                    module is m
+                                    for m in shared_down_projs
+                                    if m is not None
+                                ),
                             )
                         )
                     )
