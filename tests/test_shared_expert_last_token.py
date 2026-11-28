@@ -3,6 +3,7 @@
 
 import unittest
 from types import MethodType
+from typing import Any
 
 import torch
 from peft import LoraConfig, get_peft_model
@@ -28,7 +29,7 @@ class SharedExpertLastTokenTests(unittest.TestCase):
             vocab_size=32,
             max_position_embeddings=64,
             pad_token_id=0,
-            attn_implementation="eager",
+            attn_implementation="eager",  # ty: ignore[unknown-argument]
             mlp_only_layers=[0] if dense else [],
         )
         tiny = Qwen2MoeForCausalLM(config).eval()
@@ -51,8 +52,8 @@ class SharedExpertLastTokenTests(unittest.TestCase):
                 use_cache=False,
             )
 
-        holder.generate = MethodType(generate, holder)
-        layer = holder.get_layers()[0]
+        holder.generate = MethodType(generate, holder)  # ty: ignore[invalid-assignment]
+        layer: Any = holder.get_layers()[0]
         shared = layer.mlp.down_proj if dense else layer.mlp.shared_expert.down_proj
         inventory = holder.get_layer_modules(0)
         self.assertIs(inventory["mlp.down_proj"][0], shared)
