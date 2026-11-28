@@ -345,6 +345,12 @@ max_iter = 20
 # Number of past updates to store for approximating the Hessian matrix in the L-BFGS optimizer.
 history_size = 10
 
+# Whether to also modify the routed experts of MoE models that store them as
+# fused 3D parameters (e.g. Laguna and Qwen MoE models in Transformers 5),
+# which are otherwise left unmodified. Each expert's down projection is
+# optimized on the final prompt tokens that are routed to it.
+fused_experts = false
+
 # Whether to print the loss value for each L-BFGS optimization step.
 print_loss = false
 
