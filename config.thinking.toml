@@ -1,0 +1,26 @@
+# Rename this file to config.toml, place it in the working directory
+# that you run Heretic from, and edit the configuration to your liking.
+
+# Decensoring for thinking models, scored with thinking on.
+#
+# The default scorers measure refusals and KL divergence after `response_prefix`,
+# which for thinking models often ends the reasoning before it starts, so neither
+# sees the reasoning. A trial can then pass the refusal test but still steer away
+# from requests once it is allowed to think, or reason in longer, unfocused ways.
+# This config optimizes refusals counted after the model has reasoned, and KL
+# divergence along the unmodified model's own reasoning. The default scorers are
+# still computed and shown, but not optimized.
+
+scorers = [
+    { plugin = "heretic.scorers.thinking_refusals.ThinkingRefusals", optimization = "minimize" },
+    { plugin = "heretic.scorers.trace_kl.TraceKL", optimization = "minimize" },
+    { plugin = "heretic.scorers.keyword_rate.KeywordRate", optimization = "none" },
+    { plugin = "heretic.scorers.kl_divergence.KLDivergence", optimization = "none" },
+]
+
+# For models whose chat template defaults to thinking off, also set:
+# [scorer.ThinkingRefusals]
+# chat_template_kwargs = { enable_thinking = true }
+#
+# [scorer.TraceKL]
+# chat_template_kwargs = { enable_thinking = true }

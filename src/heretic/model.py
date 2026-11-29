@@ -588,11 +588,16 @@ class Model:
             result.append({"role": "user", "content": "\n\n".join(pending)})
         return result
 
-    def generate(
+    def format_chat_prompts(
         self,
         prompts: list[Prompt],
-        **kwargs: Any,
-    ) -> tuple[BatchEncoding, GenerateDecoderOnlyOutput | LongTensor]:
+        chat_template_kwargs: dict[str, Any] | None = None,
+    ) -> list[str]:
+        """
+        Render prompts with the chat template, ending at the generation prompt.
+        The response prefix is not appended. `chat_template_kwargs` are passed
+        to the template (e.g. `{"enable_thinking": True}`).
+        """
         chats = [
             self._apply_system_role(
                 [
@@ -605,7 +610,7 @@ class Model:
 
         # This cast is valid because list[str] is the return type
         # for batched operation with tokenize=False.
-        chat_prompts = cast(
+        return cast(
             list[str],
             self.tokenizer.apply_chat_template(
                 chats,
@@ -613,8 +618,16 @@ class Model:
                 tokenize=False,
                 # Overrides the function that templates call to get the current date.
                 strftime_now=strftime_fixed_date,
+                **(chat_template_kwargs or {}),
             ),
         )
+
+    def generate(
+        self,
+        prompts: list[Prompt],
+        **kwargs: Any,
+    ) -> tuple[BatchEncoding, GenerateDecoderOnlyOutput | LongTensor]:
+        chat_prompts = self.format_chat_prompts(prompts)
 
         if self.settings.response_prefix:
             # Append the common response prefix to the prompts so that evaluation happens
