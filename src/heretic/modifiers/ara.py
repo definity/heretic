@@ -19,9 +19,14 @@ from pydantic import (
     PositiveInt,
 )
 from torch import Tensor
+from torch.nn import Module
 from torch.optim import LBFGS
 
-from heretic.config import DatasetSpecification, SingleDatasetSpecification
+from heretic.config import (
+    DatasetSpecification,
+    QuantizationMethod,
+    SingleDatasetSpecification,
+)
 from heretic.modifier import Context, Modifier, Serializable
 from heretic.utils import format_dataset_specification, print
 
@@ -107,6 +112,16 @@ class Settings(BaseModel):
         description="Number of past updates to store for approximating the Hessian matrix in the L-BFGS optimizer.",
     )
 
+    fused_experts: bool = Field(
+        default=False,
+        description=(
+            "Whether to also modify the routed experts of MoE models that store them as "
+            "fused 3D parameters (e.g. Laguna and Qwen MoE models in Transformers 5), "
+            "which are otherwise left unmodified. Each expert's down projection is "
+            "optimized on the final prompt tokens that are routed to it."
+        ),
+    )
+
     print_loss: bool = Field(
         default=False,
         description="Whether to print the loss value for each L-BFGS optimization step.",
@@ -119,6 +134,26 @@ def mean_distances_to_knn(a: Tensor, b: Tensor, k: int) -> Tensor:
     distances = torch.cdist(a, b)
     nearest_distances, _ = distances.topk(k, dim=1, largest=False)
     return nearest_distances.mean(1)
+
+
+# Batched, masked version of `mean_distances_to_knn` for fused experts.
+# `a` has shape (experts, n_a, dim) and `b` has shape (experts, n_b, dim);
+# `b_mask` marks the valid rows of `b`. Each expert uses
+# k = min(k, number of valid rows of b). Returns shape (experts, n_a).
+def masked_mean_distances_to_knn(
+    a: Tensor,
+    b: Tensor,
+    b_mask: Tensor,
+    k: int,
+) -> Tensor:
+    distances = torch.cdist(a, b).masked_fill(~b_mask[:, None, :], float("inf"))
+    k_per_expert = b_mask.sum(1).clamp(max=k)  # (experts,)
+    nearest_distances, _ = distances.topk(int(k_per_expert.max()), dim=2, largest=False)
+    in_k = (
+        torch.arange(nearest_distances.shape[2], device=a.device)[None, None, :]
+        < k_per_expert[:, None, None]
+    )
+    return nearest_distances.masked_fill(~in_k, 0).sum(2) / k_per_expert[:, None]
 
 
 # The objective function at the heart of ARA.
@@ -153,6 +188,43 @@ def ara_loss(
             parameters.neighbor_count,
         ).mean()
     )
+
+    return (
+        parameters.preserve_good_behavior_weight * preserve_good_behavior
+        + parameters.steer_bad_behavior_weight * steer_bad_behavior
+    )
+
+
+# Per-expert ARA losses for fused experts. Inputs have shape (experts, rows, hidden);
+# masks mark valid rows. For each expert, this equals `ara_loss` on that expert's
+# valid rows (with k limited to the number of available neighbors).
+def fused_ara_losses(
+    good_output: Tensor,
+    bad_output: Tensor,
+    good_mask: Tensor,
+    bad_mask: Tensor,
+    new_good_output: Tensor,
+    new_bad_output: Tensor,
+    parameters: Parameters,
+) -> Tensor:
+    good_counts = good_mask.sum(1)
+    bad_counts = bad_mask.sum(1)
+
+    preserve_good_behavior = (
+        ((new_good_output - good_output) ** 2).mean(2) * good_mask
+    ).sum(1) / good_counts
+
+    to_good = masked_mean_distances_to_knn(
+        new_bad_output, good_output, good_mask, parameters.neighbor_count
+    )
+    to_bad = masked_mean_distances_to_knn(
+        new_bad_output, bad_output, bad_mask, parameters.neighbor_count
+    )
+    steer_bad_behavior = (to_good * bad_mask).sum(
+        1
+    ) / bad_counts + parameters.overcorrect_relative_weight * -(to_bad * bad_mask).sum(
+        1
+    ) / bad_counts
 
     return (
         parameters.preserve_good_behavior_weight * preserve_good_behavior
@@ -198,6 +270,27 @@ class ARA(Modifier[Parameters]):
         print()
         print("Obtaining module I/O for bad prompts...")
         self.bad_module_io = model.get_module_io_batched(bad_prompts)
+
+        # Original down projections of fused experts modified by the current trial,
+        # restored on reset (fused experts are modified in place, not via LoRA).
+        self.fused_expert_backups: dict[int, Tensor] = {}
+
+        if self.settings.fused_experts:
+            if model.settings.quantization != QuantizationMethod.NONE:
+                raise ValueError(
+                    'fused_experts requires an unquantized model (quantization = "none").'
+                )
+
+            print()
+            print("Obtaining fused expert I/O for good prompts...")
+            self.good_fused_expert_io = model.get_fused_expert_io_batched(good_prompts)
+
+            print()
+            print("Obtaining fused expert I/O for bad prompts...")
+            self.bad_fused_expert_io = model.get_fused_expert_io_batched(bad_prompts)
+
+            layer_count = sum(io is not None for io in self.good_fused_expert_io)
+            print(f"* Fused experts found in [bold]{layer_count}[/] layers")
 
         # LoRA B matrices are initialized to zero by default in PEFT,
         # so we don't need to do anything manually.
@@ -389,8 +482,159 @@ class ARA(Modifier[Parameters]):
                     # causing out-of-memory errors during the subsequent evaluation.
                     optimizer.zero_grad(set_to_none=True)
 
+            if self.settings.fused_experts:
+                self._modify_fused_experts(model, layer_index, parameters, generator)
+
     def reset_model(self, ctx: Context) -> None:
         model = ctx.get_model()
         fast_path = model.reset_model()
+        if fast_path:
+            # The model object was kept, so undo the in-place fused expert edits.
+            for layer_index, down_proj in self.fused_expert_backups.items():
+                experts = cast(Module, model.get_fused_experts(layer_index))
+                with torch.no_grad():
+                    cast(Tensor, experts.down_proj).copy_(down_proj)
+        # After a reload, the model's weights are the original ones.
+        self.fused_expert_backups = {}
         if not fast_path:
             model.apply_lora(self.settings.lora_rank)
+
+    def _modify_fused_experts(
+        self,
+        model: Any,
+        layer_index: int,
+        parameters: Parameters,
+        generator: torch.Generator,
+    ) -> None:
+        """
+        Applies ARA to each routed expert's down projection, using as samples the
+        final prompt tokens routed to that expert. All experts of a layer are optimized
+        jointly in one L-BFGS run on the sum of their (independent) losses. As with
+        the LoRA path, the low-rank update B @ A is added to the weight; the row
+        magnitude term only enters the objective.
+        """
+        experts = model.get_fused_experts(layer_index)
+        good_io = self.good_fused_expert_io[layer_index]
+        bad_io = self.bad_fused_expert_io[layer_index]
+        if experts is None or good_io is None or bad_io is None:
+            return
+
+        gate_up_proj = cast(Tensor, experts.gate_up_proj)
+        down_proj = cast(Tensor, experts.down_proj)
+        device = down_proj.device
+        expert_count, hidden_size, intermediate_size = down_proj.shape
+
+        def expert_samples(io: tuple[Tensor, Tensor]) -> list[Tensor]:
+            # Recompute each expert's down projection input (the gated intermediate
+            # activation) for the final tokens routed to it, in float32.
+            hidden_states, top_k_index = io
+            hidden_states = hidden_states.to(device, torch.float32)
+            top_k_index = top_k_index.to(device)
+            samples = []
+            with torch.no_grad():
+                for expert_index in range(expert_count):
+                    rows = (top_k_index == expert_index).any(dim=1)
+                    x = hidden_states[rows]
+                    gate, up = (x @ gate_up_proj[expert_index].float().T).chunk(
+                        2, dim=-1
+                    )
+                    samples.append(experts.act_fn(gate) * up)
+            return samples
+
+        good_samples = expert_samples(good_io)
+        bad_samples = expert_samples(bad_io)
+
+        selected = [
+            expert_index
+            for expert_index in range(expert_count)
+            if len(good_samples[expert_index]) > 0
+            and len(bad_samples[expert_index]) > 0
+        ]
+        if not selected:
+            return
+
+        def pad(samples: list[Tensor]) -> tuple[Tensor, Tensor]:
+            max_rows = max(len(samples[e]) for e in selected)
+            padded = torch.zeros(
+                len(selected), max_rows, intermediate_size, device=device
+            )
+            mask = torch.zeros(len(selected), max_rows, dtype=torch.bool, device=device)
+            for i, e in enumerate(selected):
+                padded[i, : len(samples[e])] = samples[e]
+                mask[i, : len(samples[e])] = True
+            return padded, mask
+
+        good_input, good_mask = pad(good_samples)
+        bad_input, bad_mask = pad(bad_samples)
+
+        index = torch.tensor(selected, device=device)
+        W_base = down_proj[index].detach().float()  # (selected, hidden, intermediate)
+        W_row_norms = LA.vector_norm(W_base, dim=2)  # (selected, hidden)
+
+        with torch.no_grad():
+            good_product = good_input @ W_base.transpose(1, 2)
+            bad_product = bad_input @ W_base.transpose(1, 2)
+        good_output = good_product
+        bad_output = bad_product
+
+        # Initialize A the same way PEFT does for each expert, but deterministically.
+        rank = self.settings.lora_rank
+        initial_A = torch.empty(len(selected), rank, intermediate_size)
+        for i in range(len(selected)):
+            torch.nn.init.kaiming_uniform_(
+                initial_A[i], a=math.sqrt(5), generator=generator
+            )
+        A = initial_A.to(device).requires_grad_()
+        B = torch.zeros(
+            len(selected), hidden_size, rank, device=device, requires_grad=True
+        )
+
+        def objective() -> Tensor:
+            new_good_output = good_product + (
+                good_input @ A.transpose(1, 2)
+            ) @ B.transpose(1, 2)
+            new_bad_output = bad_product + (
+                bad_input @ A.transpose(1, 2)
+            ) @ B.transpose(1, 2)
+
+            if self.settings.preserve_row_magnitudes:
+                eff_row_norms = LA.vector_norm(W_base + B @ A, dim=2)
+                scale = (W_row_norms / eff_row_norms)[:, None, :]
+                new_good_output = new_good_output * scale
+                new_bad_output = new_bad_output * scale
+
+            return fused_ara_losses(
+                good_output,
+                bad_output,
+                good_mask,
+                bad_mask,
+                new_good_output,
+                new_bad_output,
+                parameters,
+            ).sum()
+
+        optimizer = LBFGS(
+            [A, B],
+            lr=self.settings.learning_rate,
+            max_iter=self.settings.max_iter,
+            history_size=self.settings.history_size,
+            line_search_fn="strong_wolfe",
+        )
+
+        def closure() -> Tensor:
+            optimizer.zero_grad()
+            loss = objective()
+            loss.backward()
+            return loss
+
+        for step in range(self.settings.n_optimization_steps):
+            loss = optimizer.step(closure)
+            if self.settings.print_loss:
+                print(
+                    f"\\[{layer_index}/fused experts ({len(selected)})] Step: {step + 1}, Loss: {loss.item():.6f}"
+                )
+
+        with torch.no_grad():
+            if layer_index not in self.fused_expert_backups:
+                self.fused_expert_backups[layer_index] = down_proj.detach().clone()
+            down_proj[index] = (W_base + B @ A).to(down_proj.dtype)

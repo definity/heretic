@@ -130,6 +130,34 @@ def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bo
 # tensors of shape (prompt, component).
 ModuleIO: TypeAlias = list[dict[str, dict[int, tuple[Tensor, Tensor]]]]
 
+# Per layer: the final-token input to the layer's fused experts, shape (prompt, hidden),
+# and the indices of the experts each final token is routed to, shape (prompt, top_k).
+# None for layers without fused experts.
+FusedExpertIO: TypeAlias = list[tuple[Tensor, Tensor] | None]
+
+
+def is_fused_experts(module: Any) -> bool:
+    """
+    Whether `module` holds routed MoE experts as fused 3D parameters, as Transformers
+    does for many MoE models (e.g. Qwen2/3 MoE, Laguna): `gate_up_proj` of shape
+    (experts, 2 * intermediate, hidden), `down_proj` of shape (experts, hidden, intermediate),
+    an `act_fn`, and a forward taking (hidden_states, top_k_index, top_k_weights).
+    Layouts with biases or a transposed gate/up projection are not recognized.
+    """
+    gate_up_proj = getattr(module, "gate_up_proj", None)
+    down_proj = getattr(module, "down_proj", None)
+    if not isinstance(gate_up_proj, Tensor) or not isinstance(down_proj, Tensor):
+        return False
+    if gate_up_proj.ndim != 3 or down_proj.ndim != 3:
+        return False
+    experts, hidden, intermediate = down_proj.shape
+    return (
+        tuple(gate_up_proj.shape) == (experts, 2 * intermediate, hidden)
+        and getattr(module, "gate_up_proj_bias", None) is None
+        and getattr(module, "down_proj_bias", None) is None
+        and callable(getattr(module, "act_fn", None))
+    )
+
 
 class Model:
     model: PreTrainedModel | PeftModel
@@ -550,6 +578,28 @@ class Model:
 
         return modules
 
+    def get_fused_experts(self, layer_index: int) -> Module | None:
+        """
+        Returns the layer's routed experts if they are stored as fused 3D parameters
+        (see `is_fused_experts`), otherwise None. Such experts are not returned by
+        `get_layer_modules`, because they are not individual linear modules.
+        """
+        layer = self.get_layers()[layer_index]
+
+        for path in [
+            "mlp.experts",
+            "block_sparse_moe.experts",
+            "feed_forward.experts",
+            "moe.experts",
+        ]:
+            module: Any = layer
+            for name in path.split("."):
+                module = getattr(module, name, None)
+            if is_fused_experts(module):
+                return cast(Module, module)
+
+        return None
+
     def get_modifiable_components(self) -> list[str]:
         components: set[str] = set()
 
@@ -967,6 +1017,80 @@ class Model:
                     module_io[layer_index][component][module_index] = (input, output)
 
         return module_io
+
+    def get_fused_expert_io(self, prompts: list[Prompt]) -> FusedExpertIO:
+        captured: dict[int, tuple[Tensor, Tensor]] = {}
+
+        def get_hook(layer_index: int) -> Callable[..., None]:
+            def hook(
+                module: Module,
+                args: tuple[Any, ...],
+                kwargs: dict[str, Any],
+                output: Any,
+            ) -> None:
+                hidden_states = args[0] if len(args) > 0 else kwargs["hidden_states"]
+                top_k_index = args[1] if len(args) > 1 else kwargs["top_k_index"]
+
+                # MoE blocks flatten (prompt, position) into one dimension before
+                # routing; restore it to extract the final token of each prompt.
+                hidden_states = hidden_states.reshape(
+                    len(prompts), -1, hidden_states.shape[-1]
+                )[:, -1, :]
+                top_k_index = top_k_index.reshape(
+                    len(prompts), -1, top_k_index.shape[-1]
+                )[:, -1, :]
+
+                captured[layer_index] = (
+                    hidden_states.detach().clone().cpu(),
+                    top_k_index.detach().clone().cpu(),
+                )
+
+            return hook
+
+        hook_handles: list[RemovableHandle] = []
+
+        for layer_index in range(len(self.get_layers())):
+            experts = self.get_fused_experts(layer_index)
+            if experts is not None:
+                hook_handles.append(
+                    experts.register_forward_hook(
+                        get_hook(layer_index), with_kwargs=True
+                    )
+                )
+
+        try:
+            self.generate(
+                prompts,
+                max_new_tokens=1,
+                use_cache=False,
+            )
+        finally:
+            for hook_handle in hook_handles:
+                hook_handle.remove()
+
+        return [captured.get(i) for i in range(len(self.get_layers()))]
+
+    def get_fused_expert_io_batched(self, prompts: list[Prompt]) -> FusedExpertIO:
+        batches = [
+            self.get_fused_expert_io(batch)
+            for batch in batchify(prompts, self.settings.batch_size)
+        ]
+
+        fused_expert_io: FusedExpertIO = []
+
+        for layer_index in range(len(self.get_layers())):
+            parts = [batch[layer_index] for batch in batches]
+            if any(part is None for part in parts):
+                fused_expert_io.append(None)
+            else:
+                fused_expert_io.append(
+                    (
+                        torch.cat([part[0] for part in parts if part is not None]),
+                        torch.cat([part[1] for part in parts if part is not None]),
+                    )
+                )
+
+        return fused_expert_io
 
     def get_logits(self, prompts: list[Prompt]) -> Tensor:
         # We only generate one token, and we return the raw logits over the vocabulary
