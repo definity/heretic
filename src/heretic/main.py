@@ -761,10 +761,37 @@ def run():
             print()
             print("Resuming existing study.")
 
+        remaining_trials = settings.n_trials - len(study.trials)
+
+        if settings.enqueue_trials is not None and len(study.trials) == 0:
+            with open(settings.enqueue_trials) as file:
+                enqueued_parameters = json.load(file)
+
+            if not isinstance(enqueued_parameters, list) or not all(
+                isinstance(parameters, dict) for parameters in enqueued_parameters
+            ):
+                raise ValueError(
+                    f"{settings.enqueue_trials} must contain a JSON list of parameter dictionaries."
+                )
+
+            if len(enqueued_parameters) > settings.n_trials:
+                raise ValueError(
+                    f"{settings.enqueue_trials} contains {len(enqueued_parameters)} trials, "
+                    f"but n_trials is only {settings.n_trials}."
+                )
+
+            for parameters in enqueued_parameters:
+                study.enqueue_trial(parameters)
+
+            print()
+            print(
+                f"Enqueued [bold]{len(enqueued_parameters)}[/] trials from [bold]{settings.enqueue_trials}[/]."
+            )
+
         try:
             study.optimize(
                 objective_wrapper,
-                n_trials=settings.n_trials - len(study.trials),
+                n_trials=remaining_trials,
             )
         except KeyboardInterrupt:
             # This additional handler takes care of the small chance that KeyboardInterrupt
