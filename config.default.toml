@@ -388,6 +388,13 @@ column = "text"
 # intelligence retention (see Lai 2025, "Magnitude-Preserving Orthogonal Ablation").
 preserve_row_magnitudes = true
 
+# Whether the modified weights keep the row renormalization that the objective
+# uses (requires preserve_row_magnitudes). Without it, the rows only enter the
+# objective, and the applied and exported weight is the unnormalized W + BA.
+# With it, LoRA modules use DoRA with the magnitude fixed at the original row
+# norms, and fused experts are written row-normalized.
+apply_row_magnitudes = false
+
 # The rank of the LoRA adapter to use.
 # While mathematically, ARA is of "arbitrary" rank, experiments have shown that
 # singular values tend to drop rapidly after a few dozen dimensions, and approximating

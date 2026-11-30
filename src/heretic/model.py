@@ -303,7 +303,7 @@ class Model:
         for component, count in all_components.items():
             print(f"  * [bold]{component}[/]: [bold]{count}[/] modules total")
 
-    def apply_lora(self, lora_rank: int):
+    def apply_lora(self, lora_rank: int, use_dora: bool = False):
         # Guard against calling this method at the wrong time.
         assert isinstance(self.model, PreTrainedModel)
 
@@ -334,6 +334,9 @@ class Model:
             lora_alpha=lora_rank,  # Apply adapter at full strength.
             lora_dropout=0,
             bias="none",
+            # With DoRA, each output row of W + BA is rescaled to a magnitude vector
+            # that PEFT initializes to the row norms of W.
+            use_dora=use_dora,
             # Even if we're using AutoModelForImageTextToText, this is still correct,
             # as VL models are typically just causal LMs with an added image encoder.
             task_type="CAUSAL_LM",

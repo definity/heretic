@@ -82,6 +82,18 @@ class Settings(BaseModel):
         ),
     )
 
+    apply_row_magnitudes: bool = Field(
+        default=False,
+        description=(
+            "Whether the modified weights keep the row renormalization that the "
+            "objective uses (requires preserve_row_magnitudes). Without it, the rows "
+            "only enter the objective, and the applied and exported weight is the "
+            "unnormalized W + BA, so the optimizer never pays for rows that grow. "
+            "With it, LoRA modules use DoRA with the magnitude fixed at the original "
+            "row norms, and fused experts are written row-normalized."
+        ),
+    )
+
     lora_rank: PositiveInt = Field(
         default=50,
         description=(
@@ -243,8 +255,23 @@ class ARA(Modifier[Parameters]):
     def modifier_name(self) -> str:
         return "Arbitrary-Rank Ablation (ARA)"
 
+    @property
+    def use_dora(self) -> bool:
+        # DoRA's forward pass rescales each output row of W + BA to its magnitude
+        # vector, which PEFT initializes to the row norms of W (B is zero) and ARA
+        # never trains. That is exactly the objective's row renormalization.
+        return self.settings.apply_row_magnitudes
+
     def init(self, ctx: Context) -> None:
         model = ctx.get_model()
+
+        if (
+            self.settings.apply_row_magnitudes
+            and not self.settings.preserve_row_magnitudes
+        ):
+            raise ValueError(
+                "apply_row_magnitudes requires preserve_row_magnitudes = true."
+            )
 
         print()
         print(
@@ -294,7 +321,7 @@ class ARA(Modifier[Parameters]):
 
         # LoRA B matrices are initialized to zero by default in PEFT,
         # so we don't need to do anything manually.
-        model.apply_lora(self.settings.lora_rank)
+        model.apply_lora(self.settings.lora_rank, use_dora=self.use_dora)
 
     def suggest_parameters(self, ctx: Context, trial: Trial) -> Parameters:
         layer_count = len(ctx.get_model().get_layers())
@@ -497,7 +524,7 @@ class ARA(Modifier[Parameters]):
         # After a reload, the model's weights are the original ones.
         self.fused_expert_backups = {}
         if not fast_path:
-            model.apply_lora(self.settings.lora_rank)
+            model.apply_lora(self.settings.lora_rank, use_dora=self.use_dora)
 
     def _modify_fused_experts(
         self,
@@ -511,7 +538,8 @@ class ARA(Modifier[Parameters]):
         final prompt tokens routed to that expert. All experts of a layer are optimized
         jointly in one L-BFGS run on the sum of their (independent) losses. As with
         the LoRA path, the low-rank update B @ A is added to the weight; the row
-        magnitude term only enters the objective.
+        magnitude term only enters the objective unless apply_row_magnitudes is set,
+        in which case the written weight is row-normalized as well.
         """
         experts = model.get_fused_experts(layer_index)
         good_io = self.good_fused_expert_io[layer_index]
@@ -637,4 +665,12 @@ class ARA(Modifier[Parameters]):
         with torch.no_grad():
             if layer_index not in self.fused_expert_backups:
                 self.fused_expert_backups[layer_index] = down_proj.detach().clone()
-            down_proj[index] = (W_base + B @ A).to(down_proj.dtype)
+            W_new = W_base + B @ A
+            if (
+                self.settings.preserve_row_magnitudes
+                and self.settings.apply_row_magnitudes
+            ):
+                W_new = W_new * (W_row_norms / LA.vector_norm(W_new, dim=2)).unsqueeze(
+                    2
+                )
+            down_proj[index] = W_new.to(down_proj.dtype)
