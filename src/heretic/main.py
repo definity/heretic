@@ -52,6 +52,7 @@ import logging
 import math
 import random
 import re
+import tempfile
 import time
 import warnings
 from importlib.metadata import version
@@ -88,6 +89,7 @@ from .config import (
     QuantizationMethod,
 )
 from .evaluator import Evaluator
+from .export_files import write_export_extras
 from .model import Model, get_model_class
 from .modifier import load_and_init_modifiers
 from .plugin import Context, is_builtin_plugin
@@ -1145,6 +1147,14 @@ def run():
                                 model.tokenizer.save_pretrained(save_directory)
                                 if model.processor is not None:
                                     model.processor.save_pretrained(save_directory)
+                                write_export_extras(
+                                    settings,
+                                    modifier,
+                                    cast(FrozenTrial, trial),
+                                    study,
+                                    strategy.value,
+                                    Path(save_directory),
+                                )
 
                             print(f"Model saved to [bold]{save_directory}[/].")
 
@@ -1325,6 +1335,27 @@ def run():
                                         private=private,
                                         token=token,
                                     )
+                                if (
+                                    settings.copy_base_model_files
+                                    or settings.write_run_summary
+                                ):
+                                    api = HfApi(token=token)
+                                    with tempfile.TemporaryDirectory() as extras_dir:
+                                        written = write_export_extras(
+                                            settings,
+                                            modifier,
+                                            cast(FrozenTrial, trial),
+                                            study,
+                                            strategy.value,
+                                            Path(extras_dir),
+                                            existing=set(api.list_repo_files(repo_id)),
+                                        )
+                                        if written:
+                                            api.upload_folder(
+                                                folder_path=extras_dir,
+                                                repo_id=repo_id,
+                                                commit_message="Add base model files and HERETIC.md",
+                                            )
 
                             if is_hf_path(settings.model):
                                 card = ModelCard.load(settings.model)

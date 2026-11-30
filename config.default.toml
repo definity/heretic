@@ -108,6 +108,18 @@ modified_model_type = "decensored"
 # Maximum size for individual safetensors files generated when exporting a model.
 max_shard_size = "5GB"
 
+# Export model with all files required by the base model: when saving or
+# uploading a merged model, also copy the files from the base model repository
+# that the export does not write (e.g. remote code, reasoning or tool parser
+# plugins, license files, extra tokenizer files). Weights, signatures and the
+# model card are never copied, and files written by the export are never overwritten.
+copy_base_model_files = true
+
+# When saving or uploading a merged model, also write HERETIC.md with the
+# selected trial, its parameters and scores, and statistics about the
+# optimization run (trial count, run time, time per trial).
+write_run_summary = true
+
 # Tags to add to the Hugging Face repository when uploading the model.
 upload_tags = [
     "uncensored",
