@@ -4,7 +4,7 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -212,9 +212,9 @@ class RunSummaryTests(unittest.TestCase):
         study = make_study()
         trials = study.trials
         for frozen in trials:
-            frozen.datetime_start = datetime(2026, 11, 29, 10) + timedelta(
-                minutes=20 * frozen.number
-            )
+            frozen.datetime_start = datetime(
+                2026, 11, 29, 10, tzinfo=timezone.utc
+            ) + timedelta(minutes=20 * frozen.number)
             frozen.datetime_complete = frozen.datetime_start + timedelta(minutes=18)
         study_view = cast(
             Any, SimpleNamespace(trials=trials, best_trials=study.best_trials)
@@ -229,6 +229,10 @@ class RunSummaryTests(unittest.TestCase):
         )
         self.assertIn("Base model: org/base-model", text)
         self.assertIn("Trial 1 (on the Pareto front)", text)
+        self.assertIn(
+            "Found at trial 1 of 3 (33% into the run), 18m 0s after the run started.",
+            text,
+        )
         self.assertIn("| Refusals | 12/100 | 97/100 |", text)
         self.assertIn("| x | 0.50 |", text)
         self.assertIn("Completed trials: 3 of 3", text)

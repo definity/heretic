@@ -226,6 +226,15 @@ def generate_run_summary(
     ends = [t.datetime_complete for t in completed if t.datetime_complete is not None]
     pareto_indices = {t.number for t in study.best_trials}
 
+    found = (
+        f"Found at trial {trial.user_attrs['index']} of {len(study.trials)} "
+        f"({100 * trial.user_attrs['index'] / max(len(study.trials), 1):.0f}% "
+        "into the run)"
+    )
+    if starts and trial.datetime_complete is not None:
+        elapsed = (trial.datetime_complete - min(starts)).total_seconds()
+        found += f", {format_duration(elapsed)} after the run started"
+
     lines = [
         "# Heretic run summary",
         "",
@@ -239,6 +248,8 @@ def generate_run_summary(
         "",
         f"Trial {trial.user_attrs['index']}"
         + (" (on the Pareto front)" if trial.number in pareto_indices else ""),
+        "",
+        found + ".",
         "",
         "| Score | This model | Original model |",
         "| :---- | :--------: | :------------: |",
