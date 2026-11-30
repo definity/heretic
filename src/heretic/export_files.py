@@ -12,7 +12,7 @@ import fnmatch
 import json
 import shutil
 from datetime import datetime, timezone
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -89,6 +89,22 @@ def get_base_model_directory(settings: Settings) -> Path:
     )
 
 
+def get_allowed_root(source: Path) -> Path:
+    """
+    Returns the directory that files copied from `source` must resolve into.
+    Files in a Hugging Face cache snapshot are symlinks into the repository's
+    blob store (`<repo>/snapshots/<commit>/f -> <repo>/blobs/<hash>`), so the
+    whole cached repository is allowed. Otherwise only `source` itself is.
+    """
+    resolved = source.resolve()
+    if (
+        resolved.parent.name == "snapshots"
+        and (resolved.parent.parent / "blobs").is_dir()
+    ):
+        return resolved.parent.parent
+    return resolved
+
+
 def get_base_model_files(
     source: Path,
     destination: Path,
@@ -100,8 +116,13 @@ def get_base_model_files(
     (or in `existing`, e.g. the files of an uploaded repository).
     """
     files: list[str] = []
+    allowed_root = get_allowed_root(source)
     for path in sorted(source.rglob("*")):
         if not path.is_file():
+            continue
+        if not path.resolve().is_relative_to(allowed_root):
+            # A symlink pointing outside the model must not be followed, or an
+            # arbitrary local file could end up in the export (and on the Hub).
             continue
         relative_path = path.relative_to(source).as_posix()
         if is_skipped(relative_path):
@@ -152,6 +173,23 @@ def get_missing_auto_map_modules(directory: Path) -> list[str]:
     return sorted(m for m in modules if not (directory / m).exists())
 
 
+def get_heretic_version() -> str:
+    """
+    Returns Heretic's version, with the Git commit if it was installed from a
+    repository (e.g. `pip install git+https://...`), which tells forks and
+    development snapshots apart.
+    """
+    result = version("heretic-llm")
+    try:
+        direct_url = distribution("heretic-llm").read_text("direct_url.json")
+        commit = json.loads(direct_url or "{}").get("vcs_info", {}).get("commit_id")
+    except Exception:
+        commit = None
+    if commit:
+        result += f" (commit {commit[:12]})"
+    return result
+
+
 def _plain(markup: str) -> str:
     return Text.from_markup(markup).plain
 
@@ -192,7 +230,7 @@ def generate_run_summary(
         "# Heretic run summary",
         "",
         f"- Base model: {base_model}",
-        f"- Heretic version: {version('heretic-llm')}",
+        f"- Heretic version: {get_heretic_version()}",
         f"- Modifier: {modifier.modifier_name}",
         f"- Export strategy: {export_strategy}",
         f"- Exported: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
@@ -240,12 +278,6 @@ def generate_run_summary(
     lines += [
         "",
         "## Settings",
-        "",
-        (
-            "Objectives and settings that differ from Heretic's defaults are listed in "
-            "the model's `reproduce/config.toml` if reproducibility information was "
-            "uploaded. Key settings:"
-        ),
         "",
         (
             f"- Trials: {settings.n_trials} ({settings.n_startup_trials} startup), "

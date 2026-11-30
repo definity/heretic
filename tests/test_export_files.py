@@ -121,6 +121,31 @@ class CopyBaseModelFilesTests(unittest.TestCase):
         self.assertNotIn("LICENSE.md", copied)
         self.assertIn("modeling_x.py", copied)
 
+    def test_symlinks_outside_the_model_are_not_followed(self) -> None:
+        secret = Path(self.tmp.name) / "secret.txt"
+        secret.write_text("private key")
+        (self.base / "leak.txt").symlink_to(secret)
+        (self.base / "inside.txt").symlink_to(self.base / "LICENSE.md")
+        copied = copy_base_model_files(self.base, self.out)
+        self.assertNotIn("leak.txt", copied)
+        self.assertFalse((self.out / "leak.txt").exists())
+        self.assertIn("inside.txt", copied)
+
+    def test_hf_cache_snapshot_symlinks_into_blobs_are_followed(self) -> None:
+        repo = Path(self.tmp.name) / "models--org--x"
+        (repo / "blobs").mkdir(parents=True)
+        snapshot = repo / "snapshots" / "abc123"
+        snapshot.mkdir(parents=True)
+        (repo / "blobs" / "h1").write_text("# model code")
+        (snapshot / "modeling_x.py").symlink_to(repo / "blobs" / "h1")
+        outside = Path(self.tmp.name) / "outside.txt"
+        outside.write_text("private")
+        (snapshot / "leak.txt").symlink_to(outside)
+        empty = Path(self.tmp.name) / "dst"
+        empty.mkdir()
+        self.assertEqual(copy_base_model_files(snapshot, empty), ["modeling_x.py"])
+        self.assertEqual((empty / "modeling_x.py").read_text(), "# model code")
+
     def test_missing_auto_map_modules(self) -> None:
         self.assertEqual(get_missing_auto_map_modules(self.out), ["configuration_x.py"])
         copy_base_model_files(self.base, self.out)
