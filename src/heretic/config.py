@@ -519,6 +519,27 @@ class Settings(BaseSettings):
         description="Maximum size for individual safetensors files generated when exporting a model.",
     )
 
+    copy_base_model_files: bool = Field(
+        default=True,
+        description=(
+            "Export model with all files required by the base model: when saving or "
+            "uploading a merged model, also copy the files from the base model "
+            "repository that the export does not write (e.g. remote code, reasoning "
+            "or tool parser plugins, license files, extra tokenizer files). Weights, "
+            "signatures and the model card are never copied, and files written by "
+            "the export are never overwritten."
+        ),
+    )
+
+    write_run_summary: bool = Field(
+        default=True,
+        description=(
+            "When saving or uploading a merged model, also write HERETIC.md with the "
+            "selected trial, its parameters and scores, and statistics about the "
+            "optimization run (trial count, run time, time per trial)."
+        ),
+    )
+
     export_strategy: ExportStrategy | None = Field(
         default=None,
         description='How to export the model: "merge", "adapter", or unset to prompt the user.',
