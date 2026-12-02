@@ -265,7 +265,8 @@ def generate_run_summary(
 
     lines += ["", "## Optimization run", ""]
     lines.append(f"- Completed trials: {len(completed)} of {len(study.trials)}")
-    lines.append(f"- Pareto front: {len(pareto_indices)} trials")
+    n_pareto = len(pareto_indices)
+    lines.append(f"- Pareto front: {n_pareto} trial{'' if n_pareto == 1 else 's'}")
     if starts and ends:
         lines.append(
             f"- Run time: {format_duration((max(ends) - min(starts)).total_seconds())}"
